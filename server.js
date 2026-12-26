@@ -811,7 +811,9 @@ const server = http.createServer(async (req, res) => {
     ".css": "text/css",
     ".json": "application/json",
     ".png": "image/png",
-    ".svg": "image/svg+xml"
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+    ".zip": "application/zip"
   };
 
   const contentType = mimeTypes[ext] || "text/plain";

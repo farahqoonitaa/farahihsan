@@ -127,6 +127,11 @@ def find_companies(pages):
             longer = [o for o in groups if o != g and o[0] == g[0] and o[1].startswith(g[1] + ' ')]
             if longer:
                 groups[max(longer, key=lambda o: len(groups[o]))].extend(groups.pop(g))
+    # Odd spacing can cut a name short although its line shows the longer one
+    for g in sorted(groups, key=lambda g: len(g[1])):
+        longer = [o for o in groups if o[0] == g[0] and o[1].startswith(g[1] + ' ') and all(f' {o[1]} ' in f" {key_of(s['line'])} " for s in groups[g])]
+        if longer:
+            groups[max(longer, key=lambda o: len(o[1]))].extend(groups.pop(g))
     # In a table the next column can stick to a name: PT Mitra Niaga Madani Jakarta Persewaan
     for g in sorted(groups, key=lambda g: -len(g[1])):
         parts = g[1].split(' ')

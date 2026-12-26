@@ -914,7 +914,8 @@ def parse_document(file_path=None, file_name=None, text_content=None):
 
     read_warning = None
     if not raw_text.strip() or not re.search(r"[A-Za-z]{3}", re.sub(r"--- (?:PAGE|SHEET).*?---", "", raw_text)):
-        read_warning = "Berkas ini kemungkinan hasil pindai (scan) dan teksnya tidak dapat dikenali. Isi angkanya secara manual atau unggah pindaian yang lebih jelas."
+        read_warning = ("Berkas ini kemungkinan hasil pindai (scan) dan teksnya tidak dapat dikenali. Isi angkanya secara manual atau unggah pindaian yang lebih jelas." if resolved_file_name.lower().endswith(".pdf")
+                        else "Berkas ini kosong atau rusak, jadi isinya tidak dapat dibaca. Buka dan simpan ulang berkasnya, lalu unggah lagi, atau isi angkanya secara manual.")
     elif not figures:
         read_warning = "Teks terbaca, tetapi tidak ada tabel angka yang dapat dibaca dengan pasti. Isi angkanya secara manual."
 

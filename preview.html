@@ -1979,7 +1979,7 @@
       </div>
 
       <button id="btnHeaderUpload" onclick="openUploadModal()" class="btn btn-secondary btn-sm" style="display:none;">📤 Unggah File</button>
-      <a id="btnHeaderDownloadPdf" href="/api/download-formula-pdf" download="Kajian_Ihsan_Formula_Reference_Compendium.pdf" class="btn btn-gold btn-sm" style="display:none;">📕 Unduh PDF Formula</a>
+      <a id="btnHeaderDownloadPdf" href="Kajian_Ihsan_Formula_Reference_Compendium.pdf" download="Kajian_Ihsan_Formula_Reference_Compendium.pdf" class="btn btn-gold btn-sm" style="display:none;">📕 Unduh PDF Formula</a>
       <button id="btnHeaderDataPool" onclick="switchView('datapool')" class="btn btn-secondary btn-sm" style="display:none;">📚 Data Pool (<strong id="txtDataPoolCount">0</strong>)</button>
       <button id="btnHeaderHome" onclick="switchView('main_menu')" class="btn btn-secondary btn-sm hidden" style="font-size:13px; padding:8px 14px; font-weight:600;" title="Kembali ke Menu Utama">
         ← Menu<span class="long"> Utama</span>
@@ -2682,7 +2682,7 @@
             <button id="txt_btn_upload_hero" type="button" class="btn btn-primary btn-lg" style="cursor:pointer;" onclick="event.stopPropagation(); triggerUniversalFileUpload()">
               📤 <span data-i18n="dropzone_btn">Pilih Berkas Dokumen Keuangan</span>
             </button>
-            <a href="/api/download-formula-pdf" download="Kajian_Ihsan_Formula_Reference_Compendium.pdf" class="btn btn-gold btn-lg" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px; cursor:pointer;" onclick="event.stopPropagation();">
+            <a href="Kajian_Ihsan_Formula_Reference_Compendium.pdf" download="Kajian_Ihsan_Formula_Reference_Compendium.pdf" class="btn btn-gold btn-lg" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px; cursor:pointer;" onclick="event.stopPropagation();">
               📕 <span>Unduh PDF Formula & Rationale</span>
             </a>
           </div>
@@ -14108,12 +14108,72 @@ Conflict: ${escapeHtml(c.conflict)}</div>
       offline: 'Berkas belum dibaca karena aplikasi pembaca tidak terhubung. Pastikan aplikasinya berjalan, lalu klik Baca ulang.',
       timeout: 'Pembacaan berkas ini terlalu lama dan dihentikan. Klik Baca ulang.',
       error: 'Pembacaan terhenti sebelum selesai. Klik Baca ulang. Jika tetap gagal, isi angkanya secara manual.',
+      engine: 'Pembaca berkas belum bisa dimuat. Periksa koneksi internet, lalu klik Baca ulang.',
       open: 'Berkas tidak dapat dibuka dari komputer ini. Jika tersimpan di iCloud, unduh dulu berkasnya, lalu unggah lagi.'
     };
 
+    // Reads a file inside the browser, for a published page that has no server behind it (for example on Vercel).
+    // A long PDF is shared between several workers. It only gives up when nothing has moved for a while.
+    async function readFileInBrowser({ file, fileName, textContent }, isPdf) {
+      const workers = [];
+      const stage = text => { const el = document.getElementById('pipeProgressStageLabel'); if (el) el.textContent = text; };
+      let read = 0, total = 0, stopWaiting;
+      const stalled = new Promise((_, reject) => { stopWaiting = reject; });
+      stalled.catch(() => {});
+      let timer;
+      const moved = () => { clearTimeout(timer); timer = setTimeout(() => stopWaiting('timeout'), 180000); };
+      const ask = (worker, message) => new Promise((resolve, reject) => {
+        worker.onerror = () => reject('offline');
+        worker.onmessage = ({ data }) => {
+          moved();
+          if (data.page) stage(`Membaca halaman ${++read} dari ${total}`);
+          if (data.ready && !total) stage('Membuka berkas');
+          if ('done' in data) resolve(data.done);
+          if (data.failed) { console.warn('Browser reader:', data.detail); reject(data.failed); }
+        };
+        worker.postMessage(message);
+      });
+      const open = () => {
+        const worker = new Worker('reader/reader-worker.js');
+        workers.push(worker);
+        return ask(worker, { job: 'open', file, isPdf });
+      };
+      const work = async () => {
+        stage('Menyiapkan pembaca berkas');
+        total = await open();
+        let rows = null;
+        if (total) {
+          const share = total > 40 ? Math.min(4, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2))) : 1;
+          const parts = await Promise.all(Array.from({ length: share }, async (_, i) => {
+            if (i > 0) await open();
+            return ask(workers[i], { job: 'read', first: i, step: share, total });
+          }));
+          rows = parts.flat();
+          stage('Memeriksa angka');
+        }
+        return ask(workers[0], { job: 'finish', name: fileName, text: textContent, rows });
+      };
+      moved();
+      try {
+        return { parseResult: await Promise.race([work(), stalled]) };
+      } catch (failure) {
+        return { failure: READ_FAILURES[failure] ? failure : 'error' };
+      } finally {
+        clearTimeout(timer);
+        workers.forEach(w => w.terminate());
+      }
+    }
+
     // Sends a file to the reader. A lost connection is retried once, after the server answers again.
-    async function sendFileToReader(payload, isPdf, log = () => {}) {
-      const base = window.location.protocol.startsWith('http') ? '' : 'http://localhost:3005';
+    async function sendFileToReader({ file, ...payload }, isPdf, log = () => {}) {
+      const published = window.location.protocol.startsWith('http');
+      const base = published ? '' : 'http://localhost:3005';
+      // Ask first: a large report must not be uploaded to a site that has no reader
+      const hasServer = await fetch(`${base}/api/healthz`).then(r => r.ok, () => false);
+      if (!hasServer && published && typeof Worker !== 'undefined') {
+        log('Membaca berkas langsung di peramban ini.');
+        return readFileInBrowser({ file, ...payload }, isPdf);
+      }
       let failure = 'offline';
       for (let attempt = 0; attempt < 2; attempt++) {
         const controller = new AbortController();
@@ -14198,7 +14258,7 @@ Conflict: ${escapeHtml(c.conflict)}</div>
 
       const isSample = fileObj && fileObj.__isSample;
       const needsReader = !isSample && (isPdf || isExcel);
-      const sent = isSample ? {} : needsReader && !fileBase64 ? { failure: 'open' } : await sendFileToReader({ fileName, fileBase64, textContent: textContent || '' }, isPdf);
+      const sent = isSample ? {} : needsReader && !fileBase64 ? { failure: 'open' } : await sendFileToReader({ file: needsReader ? fileObj : null, fileName, fileBase64, textContent: textContent || '' }, isPdf);
       const parseResult = sent.parseResult || parseDocumentClientSide(fileObj, fileName, textContent);
       if (needsReader && (sent.failure || parseResult.readFailed)) markReadFailure(parseResult, sent.failure || 'error');
       parseResult.fileName = fileName;
@@ -15284,7 +15344,7 @@ Conflict: ${escapeHtml(c.conflict)}</div>
       const fromSample = isSample || (file && file.__isSample);
       const needsReader = !fromSample && (isPdf || isExcel);
       if (!fromSample) logConsole('Menghubungi endpoint /api/parse-document...');
-      const sent = fromSample ? {} : needsReader && !fileBase64 ? { failure: 'open' } : await sendFileToReader({ fileName, fileBase64, textContent: textContent || '' }, isPdf, logConsole);
+      const sent = fromSample ? {} : needsReader && !fileBase64 ? { failure: 'open' } : await sendFileToReader({ file: needsReader ? file : null, fileName, fileBase64, textContent: textContent || '' }, isPdf, logConsole);
       const parseResult = sent.parseResult || parseDocumentClientSide(file, fileName, textContent);
       if (needsReader && (sent.failure || parseResult.readFailed)) markReadFailure(parseResult, sent.failure || 'error');
       logConsole(parseResult.readFailed ? parseResult.readWarning : `Berkas selesai dibaca dalam ${((Date.now() - parsingStartTime) / 1000).toFixed(1)}s.`);
