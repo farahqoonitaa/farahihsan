@@ -1,0 +1,33 @@
+{
+  "totalAnalysesRun": 0,
+  "currentSessionId": "SES-20261031-001",
+  "sessionCount": 1,
+  "analysesInCurrentSession": 0,
+  "standardSequencing": [
+    {
+      "step": 1,
+      "name": "Entitas Pengendali (Anak Usaha >50%)",
+      "status": "Pending",
+      "icon": "🏢"
+    },
+    {
+      "step": 2,
+      "name": "Entitas Non-Pengendali (Hak Minoritas 1%)",
+      "status": "Pending",
+      "icon": "🤝"
+    },
+    {
+      "step": 3,
+      "name": "Skema Investasi (Obligasi, Sukuk & Saham)",
+      "status": "Pending",
+      "icon": "📈"
+    },
+    {
+      "step": 4,
+      "name": "Konsolidasi Akhir Grup",
+      "status": "Pending",
+      "icon": "🏛️"
+    }
+  ],
+  "history": []
+}
