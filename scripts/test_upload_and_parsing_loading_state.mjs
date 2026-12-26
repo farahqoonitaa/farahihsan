@@ -102,7 +102,8 @@ console.log('\n--- SECTION 4: Execution Resilience & Anti-Hang Timeout ---');
 
 assert(indexHtml.includes('const controller = new AbortController();'), 'startAnalysisPipeline employs AbortController for network safety');
 assert(indexHtml.includes('setTimeout(() => controller.abort(), isPdf ? 240000 : 30000)'), 'startAnalysisPipeline has a 30 s timeout, and 240 s for PDFs that may be scans');
-assert(indexHtml.includes('parseResult = parseDocumentClientSide(file, fileName, textContent);'), 'startAnalysisPipeline seamlessly falls back to client parser');
+assert(indexHtml.includes('sent.parseResult || parseDocumentClientSide(file, fileName, textContent);'), 'startAnalysisPipeline falls back to the page parser for text files');
+assert(indexHtml.includes('if (needsReader && (sent.failure || parseResult.readFailed)) markReadFailure('), 'A PDF, Excel or Word file that could not be sent is marked as not read');
 assert(indexHtml.includes('clearInterval(timerInterval);'), 'Live timer interval is cleaned up properly upon pipeline completion');
 
 // ----------------------------------------------------

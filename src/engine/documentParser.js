@@ -1446,12 +1446,15 @@ function withoutPresetFigures(result) {
 }
 
 async function parseDocument({ fileName, filePath, textContent, entityOverride }) {
+  let readerStopped = false;
   if (filePath && fs.existsSync(filePath)) {
     const ext = path.extname(filePath).toLowerCase();
     if (ext === ".pdf" || ext === ".xlsx" || ext === ".xls" || ext === ".docx" || ext === ".doc") {
       const pyScript = path.join(__dirname, "../../scripts/parse_document.py");
       if (fs.existsSync(pyScript)) {
-        try {
+        // A reader that stops halfway usually works the second time
+        for (let attempt = 0; attempt < 2; attempt++) try {
+          readerStopped = false;
           const resJson = await new Promise((resolve, reject) => {
             execFile(pythonWithReaders(), [pyScript, filePath, fileName || ""], { maxBuffer: 50 * 1024 * 1024, encoding: "utf-8" }, (err, stdout) => {
               if (err) return reject(err);
@@ -1479,8 +1482,11 @@ async function parseDocument({ fileName, filePath, textContent, entityOverride }
             resJson.entityConflicts = resJson.conflicts || [];
             return resJson;
           }
+          break;
         } catch (pyErr) {
-          console.warn("Python parser fallback to node parser:", pyErr.message);
+          readerStopped = true;
+          readerPython = null;
+          console.warn(`File reader stopped (attempt ${attempt + 1} of 2):`, pyErr.message);
         }
       }
     }
@@ -1508,6 +1514,17 @@ async function parseDocument({ fileName, filePath, textContent, entityOverride }
     } catch (pyErr) {
       console.warn("Text parser fallback to node parser:", pyErr.message);
     }
+  }
+
+  if (readerStopped) {
+    // Say the reading failed. The simpler reader below would misread the file or call it empty.
+    return {
+      ...parseDocumentNode({ fileName, textContent, entityOverride }),
+      financials: { isDynamicallyExtracted: false, sourceType: "NO_FIGURES_FOUND" },
+      investmentAnalysis: null,
+      readFailed: "error",
+      readWarning: "Pembacaan terhenti sebelum selesai. Klik Baca ulang. Jika tetap gagal, isi angkanya secara manual."
+    };
   }
 
   return withoutPresetFigures(parseDocumentNode({ fileName, textContent, filePath, entityOverride }));

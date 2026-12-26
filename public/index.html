@@ -13411,11 +13411,12 @@ Conflict: ${escapeHtml(c.conflict)}</div>
         ${mismatchAlertHtml}
         <div class="doc-parsing-result-banner read-result">
           <div>
-            <h3>${parseResult.readWarning ? 'Angka tidak terbaca otomatis' : escapeHtml(entityName)}</h3>
+            <h3>${parseResult.readFailed ? 'Berkas belum dibaca' : parseResult.readWarning ? 'Angka tidak terbaca otomatis' : escapeHtml(entityName)}</h3>
             <p>${parseResult.readWarning ? escapeHtml(parseResult.readWarning) : [period, currency, fileName].map(escapeHtml).join(' · ')}</p>
           </div>
           ${parseResult.readWarning ? '' : footingBadge}
-          <button type="button" class="btn btn-secondary btn-sm" onclick="openFigureForm('${targetView}')">${parseResult.readWarning ? 'Isi angka' : 'Perbaiki angka'}</button>
+          ${parseResult.readFailed && parseResult.readFailed !== 'open' ? '<button type="button" class="btn btn-primary btn-sm" onclick="rereadFile()">Baca ulang</button>' : ''}
+          <button type="button" class="btn btn-secondary btn-sm" data-figure-form onclick="openFigureForm('${targetView}')">${parseResult.readWarning ? 'Isi angka' : 'Perbaiki angka'}</button>
         </div>
       `;
 
@@ -13802,7 +13803,8 @@ Conflict: ${escapeHtml(c.conflict)}</div>
           ${queue.map(item => `
             <div class="file-row">
               <span class="file-ext">${escapeHtml(((item.name || '').split('.').pop() || 'berkas').toUpperCase())}</span>
-              <div class="file-row-name">${escapeHtml(item.name)}<small>${escapeHtml(item.sizeKB || Math.round((item.size || 0) / 1024))} KB${item.parseResult ? (item.parseResult.readWarning ? ' · angka tidak terbaca' : ' · sudah dibaca') : ''}</small></div>
+              <div class="file-row-name">${escapeHtml(item.name)}<small>${escapeHtml(item.sizeKB || Math.round((item.size || 0) / 1024))} KB${item.parseResult ? (item.parseResult.readFailed ? ' · belum dibaca' : item.parseResult.readWarning ? ' · angka tidak terbaca' : ' · sudah dibaca') : ''}</small></div>
+              ${item.parseResult && item.parseResult.readFailed && item.parseResult.readFailed !== 'open' ? `<button type="button" onclick="rereadFile('${item.id}')" class="btn btn-primary btn-sm" aria-label="Baca ulang ${escapeHtml(item.name)}">Baca ulang</button>` : ''}
               <button type="button" onclick="removeAbsorbedFileFromDeck('${item.id}', '${scheme}')" class="btn btn-secondary btn-sm" aria-label="Hapus ${escapeHtml(item.name)}">Hapus</button>
             </div>${item.parseResult && item.parseResult.readWarning ? `<p class="reading-note" role="note">${escapeHtml(item.parseResult.readWarning)}</p>` : ''}`).join('')}
         </div>`;
@@ -14101,6 +14103,67 @@ Conflict: ${escapeHtml(c.conflict)}</div>
       }
     }
 
+    // Why a file was not read. These say what happened to the app, not to the file.
+    const READ_FAILURES = {
+      offline: 'Berkas belum dibaca karena aplikasi pembaca tidak terhubung. Pastikan aplikasinya berjalan, lalu klik Baca ulang.',
+      timeout: 'Pembacaan berkas ini terlalu lama dan dihentikan. Klik Baca ulang.',
+      error: 'Pembacaan terhenti sebelum selesai. Klik Baca ulang. Jika tetap gagal, isi angkanya secara manual.',
+      open: 'Berkas tidak dapat dibuka dari komputer ini. Jika tersimpan di iCloud, unduh dulu berkasnya, lalu unggah lagi.'
+    };
+
+    // Sends a file to the reader. A lost connection is retried once, after the server answers again.
+    async function sendFileToReader(payload, isPdf, log = () => {}) {
+      const base = window.location.protocol.startsWith('http') ? '' : 'http://localhost:3005';
+      let failure = 'offline';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = new AbortController();
+        // Recognising the text of a scanned PDF takes longer than reading a digital one
+        const timeoutId = setTimeout(() => controller.abort(), isPdf ? 240000 : 30000);
+        try {
+          const resp = await fetch(`${base}/api/parse-document`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-force-refresh': 'true' },
+            body: JSON.stringify({ ...payload, forceRefresh: true }),
+            signal: controller.signal
+          });
+          const parseResult = resp.ok ? await resp.json() : null;
+          if (parseResult && parseResult.success) return { parseResult };
+          failure = 'error';
+        } catch (err) {
+          if (err.name === 'AbortError') return { failure: 'timeout' };
+          failure = 'offline';
+        } finally {
+          clearTimeout(timeoutId);
+        }
+        if (attempt === 1) break;
+        log('Koneksi ke pembaca berkas terputus. Mencoba lagi...');
+        let ready = false;
+        for (let i = 0; i < 15 && !ready; i++) {
+          await new Promise(r => setTimeout(r, 1000));
+          ready = await fetch(`${base}/api/healthz`).then(r => r.ok, () => false);
+        }
+        if (!ready) return { failure: 'offline' };
+      }
+      return { failure };
+    }
+
+    // The page cannot read PDF, Excel or Word by itself, so a failed read must not look like an empty file
+    function markReadFailure(parseResult, failure) {
+      parseResult.readFailed = failure;
+      parseResult.readWarning = READ_FAILURES[failure];
+      parseResult.financials = { sourceType: 'NO_FIGURES_FOUND' };
+      parseResult.investmentAnalysis = null;
+      if (['investasi', 'pengendali', 'nonpengendali'].includes(appState.selectedScheme)) parseResult.targetView = appState.selectedScheme;
+      return parseResult;
+    }
+
+    function rereadFile(fileId) {
+      const item = (appState.uploadedFilesQueue || []).find(i => fileId ? i.id === fileId : i.parseResult && i.parseResult.readFailed);
+      if (!item || !item.file) return showToast('Berkasnya sudah tidak ada. Unggah lagi.', 'warning');
+      removeSchemeUploadedFile(item.id);
+      startAnalysisPipeline(item.file, false, [item.file]);
+    }
+
     async function parseSingleFileForSchemeWorkflow(fileObj) {
       const fileName = (fileObj && fileObj.name) ? fileObj.name : 'berkas_keuangan.xlsx';
       let textContent = '';
@@ -14133,32 +14196,11 @@ Conflict: ${escapeHtml(c.conflict)}</div>
         } catch (_) {}
       }
 
-      let parseResult = null;
-      const controller = new AbortController();
-      // Recognising the text of a scanned PDF takes longer than reading a digital one
-      const timeoutId = setTimeout(() => controller.abort(), isPdf ? 240000 : 30000);
-      try {
-        if (fileObj && fileObj.__isSample) throw new Error('sample');
-        const apiTarget = window.location.protocol.startsWith('http')
-          ? '/api/parse-document'
-          : 'http://localhost:3005/api/parse-document';
-        const resp = await fetch(apiTarget, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-force-refresh': 'true' },
-          body: JSON.stringify({ fileName, fileBase64, textContent: textContent || '', forceRefresh: true }),
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        if (resp.ok) {
-          parseResult = await resp.json();
-        }
-      } catch (_) {
-        clearTimeout(timeoutId);
-      }
-
-      if (!parseResult || !parseResult.success) {
-        parseResult = parseDocumentClientSide(fileObj, fileName, textContent);
-      }
+      const isSample = fileObj && fileObj.__isSample;
+      const needsReader = !isSample && (isPdf || isExcel);
+      const sent = isSample ? {} : needsReader && !fileBase64 ? { failure: 'open' } : await sendFileToReader({ fileName, fileBase64, textContent: textContent || '' }, isPdf);
+      const parseResult = sent.parseResult || parseDocumentClientSide(fileObj, fileName, textContent);
+      if (needsReader && (sent.failure || parseResult.readFailed)) markReadFailure(parseResult, sent.failure || 'error');
       parseResult.fileName = fileName;
       dropCannedFigures(parseResult, fileObj && fileObj.__isSample);
       return { parseResult, textContent };
@@ -14331,7 +14373,7 @@ Conflict: ${escapeHtml(c.conflict)}</div>
       setSchemeSource(activeScheme, ingestSource);
 
       // Train server-side RAG dynamically so Copilot is grounded on newly ingested file
-      try {
+      if (validProcessedItems.some(i => i.parseResult && !i.parseResult.readFailed)) try {
         fetch('/api/rag/train', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -15239,37 +15281,13 @@ Conflict: ${escapeHtml(c.conflict)}</div>
         }
       }
 
-      // Try server parsing API with 30-second timeout and robust client fallback
-      let parseResult = null;
-      const controller = new AbortController();
-      // Recognising the text of a scanned PDF takes longer than reading a digital one
-      const timeoutId = setTimeout(() => controller.abort(), isPdf ? 240000 : 30000);
-      try {
-        if (isSample || (file && file.__isSample)) throw new Error('sample');
-        logConsole('Menghubungi endpoint /api/parse-document...');
-        const apiTarget = window.location.protocol.startsWith('http')
-          ? '/api/parse-document'
-          : 'http://localhost:3005/api/parse-document';
-        const resp = await fetch(apiTarget, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-force-refresh': 'true' },
-          body: JSON.stringify({ fileName: fileName, fileBase64: fileBase64, textContent: textContent || '', forceRefresh: true }),
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        if (resp.ok) {
-          parseResult = await resp.json();
-          logConsole(`Backend parser berhasil merespons dalam ${((Date.now() - parsingStartTime) / 1000).toFixed(1)}s.`);
-        }
-      } catch (err) {
-        clearTimeout(timeoutId);
-        logConsole(`Beralih ke Autonomous Client-Side Parser (${err.name === 'AbortError' ? 'Timeout 30s' : 'Lokal/Offline'}).`);
-      }
-
-      if (!parseResult || !parseResult.success) {
-        parseResult = parseDocumentClientSide(file, fileName, textContent);
-        logConsole('Autonomous Client-Side Parser menyelesaikan ekstraksi pos.');
-      }
+      const fromSample = isSample || (file && file.__isSample);
+      const needsReader = !fromSample && (isPdf || isExcel);
+      if (!fromSample) logConsole('Menghubungi endpoint /api/parse-document...');
+      const sent = fromSample ? {} : needsReader && !fileBase64 ? { failure: 'open' } : await sendFileToReader({ fileName, fileBase64, textContent: textContent || '' }, isPdf, logConsole);
+      const parseResult = sent.parseResult || parseDocumentClientSide(file, fileName, textContent);
+      if (needsReader && (sent.failure || parseResult.readFailed)) markReadFailure(parseResult, sent.failure || 'error');
+      logConsole(parseResult.readFailed ? parseResult.readWarning : `Berkas selesai dibaca dalam ${((Date.now() - parsingStartTime) / 1000).toFixed(1)}s.`);
 
       dropCannedFigures(parseResult, isSample || (file && file.__isSample));
       appState.latestParseResult = parseResult;
@@ -15654,7 +15672,8 @@ Conflict: ${escapeHtml(c.conflict)}</div>
                 renderDocParsingResultBanner(targetView, parseResult);
 
                 // Always show what was read, even when some figures are missing
-                if (parseResult.readWarning) openFigureForm(targetView);
+                if (parseResult.readFailed) setProcessStep(targetView, 1);
+                else if (parseResult.readWarning) openFigureForm(targetView);
                 else setProcessStep(targetView, 2);
 
                 recordAuditTrail({
@@ -15666,7 +15685,7 @@ Conflict: ${escapeHtml(c.conflict)}</div>
                 if (hasSchemeMismatch) {
                   showToast(`⚠️ Skema "${(SCHEME_CONFIG[targetView] || SCHEME_CONFIG.investasi).shortLabel}" dipertahankan, namun bukti dokumen mengindikasikan "${(SCHEME_CONFIG[detectedEvidenceScheme] || SCHEME_CONFIG.pengendali).shortLabel}". Silakan periksa banner verifikasi.`, 'warning');
                 } else {
-                  showToast(isEn ? `Analysis completed! Routed to ${targetView}.` : (parseResult.readWarning ? 'Angka tidak terbaca. Isi secara manual.' : 'Berkas selesai dibaca. Periksa angkanya.'), parseResult.readWarning ? 'warning' : 'success');
+                  showToast(isEn ? `Analysis completed! Routed to ${targetView}.` : (parseResult.readFailed ? 'Berkas belum dibaca.' : parseResult.readWarning ? 'Angka tidak terbaca. Isi secara manual.' : 'Berkas selesai dibaca. Periksa angkanya.'), parseResult.readWarning ? 'warning' : 'success');
                 }
               }, 400);
 
@@ -19618,6 +19637,8 @@ Berdasarkan pengawasan konsolidasi 6 entitas portofolio Kajian Ihsan:
 
     function addToDataPool(entry) {
       if (!entry || !entry.entityName) return;
+      // A file that gave no figures is not a case to score
+      if (!Object.values(entry.metrics || {}).some(v => parseFloat(v))) return;
       if (entry.entityName === 'NOT IDENTIFIED') {
         const scheme = poolScheme(entry.category || entry.entityType);
         entry = { ...entry, entityName: getSchemeSource(scheme) === 'sample' ? getEntityNameForScheme(scheme) : 'Entitas belum teridentifikasi' };
@@ -21884,10 +21905,10 @@ Berdasarkan pengawasan konsolidasi 6 entitas portofolio Kajian Ihsan:
       const step2 = view.querySelector(`#${dom.prefix}_step_pane_2 .computed-results`);
       // Figures typed in by hand replace the "could not be read" message
       const result = document.querySelector(`#docParsingBanner_${scheme} .read-result`);
-      if (result && !fig.rows.every(r => /^[—\s/]+$/.test(r.cur)) && (appState.uploadedFilesQueue || []).some(i => i.parseResult && i.parseResult.readWarning) && result.querySelector('h3').textContent === 'Angka tidak terbaca otomatis') {
+      if (result && !fig.rows.every(r => /^[—\s/]+$/.test(r.cur)) && (appState.uploadedFilesQueue || []).some(i => i.parseResult && i.parseResult.readWarning) && ['Angka tidak terbaca otomatis', 'Berkas belum dibaca'].includes(result.querySelector('h3').textContent)) {
         result.querySelector('h3').textContent = entity;
         result.querySelector('p').textContent = `${period} · ${fig.currency || 'Satuan belum diisi'} · angka diisi manual`;
-        result.querySelector('.btn').textContent = 'Perbaiki angka';
+        result.querySelector('[data-figure-form]').textContent = 'Perbaiki angka';
       }
       if (step2) step2.innerHTML = `${readingNotesHtml(scheme)}<p style="margin:0 0 10px; font-size:13.5px;">Cocokkan angka ini dengan laporan aslinya sebelum lanjut.</p>${table}`;
       const step3 = view.querySelector(`#${dom.prefix}_step_pane_3 .computed-results`);

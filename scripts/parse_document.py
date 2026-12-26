@@ -998,7 +998,23 @@ def parse_document(file_path=None, file_name=None, text_content=None):
     }
     return result
 
+def _stop_with_server():
+    """If the server that asked for this reading is gone, nobody waits for the answer: stop, and free the computer."""
+    import multiprocessing, threading, time
+    server = os.getppid()
+
+    def watch():
+        while os.getppid() == server:
+            time.sleep(1)
+        for worker in multiprocessing.active_children():
+            worker.kill()
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 if __name__ == "__main__":
+    _stop_with_server()
     file_path = sys.argv[1] if len(sys.argv) > 1 else None
     file_name = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2].strip() else None
     if file_path == '-':

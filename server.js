@@ -49,6 +49,25 @@ function sendJson(res, statusCode, data, headers = {}) {
   res.end(JSON.stringify(data));
 }
 
+// Uploaded reports wait here only while they are read. The folder is outside the project, so a copy can never be committed.
+function uploadDir() {
+  const dir = path.join(os.tmpdir(), "kajian-ihsan-uploads");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+// A server that was stopped mid-reading leaves its copy behind
+function removeStaleUploads(maxAgeMs = 10 * 60 * 1000) {
+  try {
+    for (const name of fs.readdirSync(uploadDir())) {
+      const file = path.join(uploadDir(), name);
+      if (Date.now() - fs.statSync(file).mtimeMs > maxAgeMs) fs.unlinkSync(file);
+    }
+  } catch (err) {
+    console.warn("Could not clear old uploads:", err.message);
+  }
+}
+
 function parseBody(req, maxBytes = 150 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let body = "";
@@ -200,10 +219,8 @@ const server = http.createServer(async (req, res) => {
             let resolvedPath = null;
             let tempFilePath = null;
             if (data.fileBase64) {
-              const scratchDir = path.join(__dirname, "scratch");
-              if (!fs.existsSync(scratchDir)) fs.mkdirSync(scratchDir, { recursive: true });
               const safeName = (data.fileName || "uploaded.pdf").replace(/[^a-zA-Z0-9_\-\.]/g, "_");
-              tempFilePath = path.join(scratchDir, `${Date.now()}_${safeName}`);
+              tempFilePath = path.join(uploadDir(), `${Date.now()}_${safeName}`);
               fs.writeFileSync(tempFilePath, Buffer.from(data.fileBase64, "base64"));
               resolvedPath = tempFilePath;
             }
@@ -302,11 +319,9 @@ const server = http.createServer(async (req, res) => {
         // Support direct base64 binary file uploads with zero-persistence cleanup
         if (body.fileBase64) {
           try {
-            const scratchDir = path.join(__dirname, "scratch");
-            if (!fs.existsSync(scratchDir)) fs.mkdirSync(scratchDir, { recursive: true });
             let safeName = (body.fileName || "uploaded_file.pdf").replace(/[^a-zA-Z0-9_\-\.]/g, "_");
             if (!/\.(pdf|xlsx|xls|docx|doc|csv|json|txt)$/i.test(safeName)) safeName += ".pdf";
-            tempFilePath = path.join(scratchDir, `${Date.now()}_${safeName}`);
+            tempFilePath = path.join(uploadDir(), `${Date.now()}_${safeName}`);
             const cleanBase64 = String(body.fileBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
             fs.writeFileSync(tempFilePath, Buffer.from(cleanBase64, "base64"));
             resolvedPath = tempFilePath;
@@ -333,11 +348,11 @@ const server = http.createServer(async (req, res) => {
           });
 
           // Cache verified parsed result for sub-millisecond future hits
-          cacheManager.set(cacheKey, parseResult);
+          if (!parseResult.readFailed) cacheManager.set(cacheKey, parseResult);
           metricsCollector.recordDocumentParse();
 
           // Immediately train RAG engine on this fresh document to prevent consuming old memory
-          if (parseResult && parseResult.success) {
+          if (parseResult && parseResult.success && !parseResult.readFailed) {
             try {
               ragEngine.trainOnDocument({
                 id: `PARSED-DOC-${Date.now()}-${(body.fileName || 'file').replace(/[^a-zA-Z0-9]/g, '_')}`,
@@ -833,6 +848,7 @@ function registerGracefulShutdown(serverInstance) {
 }
 
 if (require.main === module) {
+  removeStaleUploads();
   if (process.env.CLUSTER_MODE === "true") {
     if (cluster.isPrimary) {
       const numWorkers = parseInt(process.env.WORKERS, 10) || Math.min(os.cpus().length, 4);
